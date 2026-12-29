@@ -12,6 +12,7 @@ import {
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { isGrowthSession, deliverGrowthWebhook } from "./growthWebhook.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -140,6 +141,35 @@ async function createSession(sessionId) {
         msg.message.imageMessage?.caption ||
         msg.message.videoMessage?.caption ||
         "[Mídia]";
+
+      // Growth is the only session namespace using signed ingress. Old sessions
+      // continue through the original webhook below, unchanged.
+      if (isGrowthSession(sessionId)) {
+        // No group or broadcast messages enter the CRM's private-contact inbox.
+        if (!/^\d+@(s\.whatsapp\.net|lid)$/.test(remoteJid) ||
+            !/^\d+@(s\.whatsapp\.net|lid)$/.test(toJid) || !msg.key.id) return;
+        const messageType = msg.message.imageMessage ? "image" :
+          msg.message.videoMessage ? "video" :
+          msg.message.audioMessage ? "audio" :
+          msg.message.documentMessage ? "document" : "text";
+        const messageTs = Number(msg.messageTimestamp) * 1000;
+        try {
+          await deliverGrowthWebhook({
+            event: "message",
+            tenantSlug: sessionId,
+            messageId: msg.key.id,
+            phoneE164: from,
+            originalJid: toJid,
+            text: String(text).slice(0, 6000),
+            messageType,
+            timestamp: new Date(Number.isFinite(messageTs) && messageTs > 0 ? messageTs : Date.now()).toISOString(),
+          });
+          log.info({ sessionId }, "Mensagem Growth entregue com assinatura");
+        } catch (err) {
+          log.error({ sessionId, err: err.message }, "Falha no webhook Growth assinado");
+        }
+        return;
+      }
 
       try {
         await fetch(BASE44_WEBHOOK_URL, {
